@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+
+from tokenreducer.evaluate import Document, Question, evaluate, load_dataset, matches
+from tokenreducer.llm import CallableClient
+from tokenreducer.samples import UNIVERSITY_TXT
+
+
+def _mock_llm(prompt: str, system: str | None = None) -> str:
+    if "Hannover" in prompt:
+        return "Hannover"
+    return "unknown"
+
+
+class EvaluateTests(unittest.TestCase):
+    def test_matches_normalises(self) -> None:
+        self.assertTrue(matches("The answer is Hannover.", ["hannover"]))
+        self.assertFalse(matches("Berlin", ["hannover"]))
+
+    def test_evaluate_reports_accuracy_and_savings(self) -> None:
+        documents = [
+            Document(
+                text=UNIVERSITY_TXT,
+                questions=[Question("Which city?", ["Hannover"])],
+            )
+        ]
+        report = evaluate(
+            documents,
+            CallableClient(_mock_llm),
+            tokenizer="heuristic",
+            mode="direct",
+        )
+        self.assertEqual(report["questions"], 1)
+        self.assertEqual(report["accuracy_original"], 100.0)
+        self.assertEqual(report["accuracy_compressed"], 100.0)
+        self.assertGreater(report["savings_pct"], 0)
+        self.assertEqual(len(report["rows"]), 1)
+
+    def test_transport_mode_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            evaluate(
+                [Document("x", [Question("q", ["a"])])],
+                CallableClient(_mock_llm),
+                tokenizer="heuristic",
+                mode="transport",
+            )
+
+    def test_load_dataset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "data.jsonl")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "document": "hello",
+                            "questions": [{"q": "q?", "answers": ["hello"]}],
+                        }
+                    )
+                    + "\n"
+                )
+            documents = load_dataset(path)
+            self.assertEqual(len(documents), 1)
+            self.assertEqual(documents[0].questions[0].q, "q?")
+
+
+if __name__ == "__main__":
+    unittest.main()

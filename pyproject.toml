@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tokenreducer"
+version = "0.1.0"
+description = "Lossless, tokenizer-aware text and JSON compressor for LLM inputs"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "tokenreducer contributors" }]
+keywords = ["llm", "tokens", "compression", "json", "toml", "rag"]
+dependencies = []
+
+[project.optional-dependencies]
+yaml = ["PyYAML>=6"]
+zstd = ["zstandard>=0.22"]
+brotli = ["brotli>=1.1"]
+tiktoken = ["tiktoken>=0.7"]
+hf = ["transformers>=4.40"]
+all = [
+  "PyYAML>=6",
+  "zstandard>=0.22",
+  "brotli>=1.1",
+  "tiktoken>=0.7",
+]
+
+[project.scripts]
+tokenreducer = "tokenreducer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tokenreducer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
