@@ -103,6 +103,17 @@ All candidates compete. Direct-readable codecs are the primary target; binary
 codecs only enter the race in `transport` mode. This is the recommended
 setting.
 
+### No model or API key is required
+
+`compress`, `decompress`, `inspect`, `bench` and `codecs` are fully offline.
+The package has no LLM dependency, never imports a client, and never makes a
+network call. Token counting uses a local tokenizer.
+
+Only the optional `eval` command contacts a model, because measuring whether a
+compressed document is still understandable requires one. It speaks the common
+`/chat/completions` JSON shape, so any endpoint works — OpenAI, vLLM, Ollama,
+LM Studio, OpenRouter — and local endpoints need no API key.
+
 ---
 
 ## Techniques implemented
@@ -427,18 +438,33 @@ Dataset (JSONL, one document per line):
 ]}
 ```
 
+Local endpoint, no key:
+
 ```bash
-export OPENAI_API_KEY=...
+tokenreducer eval \
+  --dataset eval.jsonl \
+  --model llama3 \
+  --base-url http://localhost:11434/v1 \
+  --tokenizer heuristic \
+  --mode direct
+```
+
+Hosted endpoint, optional key:
+
+```bash
+export OPENAI_API_KEY=...        # or pass --api-key
 tokenreducer eval \
   --dataset eval.jsonl \
   --model gpt-4o-mini \
+  --base-url https://api.openai.com/v1 \
   --tokenizer o200k_base \
   --mode direct
 ```
 
-Output includes token totals, savings, accuracy for original vs compressed, and
-per-question misses. Any OpenAI-compatible endpoint works via `--base-url`
-(vLLM, Ollama, LM Studio, OpenRouter, ...).
+Output includes token totals, payload and net savings, accuracy for original vs
+compressed, and per-question misses. The client is provider-neutral: use
+`--base-url`, `TOKENREDUCER_BASE_URL` or `OPENAI_BASE_URL` for any
+chat-completions server.
 
 ---
 
@@ -452,7 +478,7 @@ tokenreducer/
   verify.py        round-trip and semantic-equality checks
   tokenizers.py    tiktoken / HuggingFace / heuristic counters
   evaluate.py      accuracy harness
-  llm.py           OpenAI-compatible client
+  llm.py           optional chat-completions client for eval only
   jsonutil.py      shared JSON/JSONL/Markdown parsing and equality
   codecs/
     json_codec.py  compact JSON, JSONL, typed tables, Markdown tables
@@ -462,7 +488,7 @@ tokenreducer/
     abbrev.py      repeated phrases -> acronym legend
     logs.py        shared-prefix extraction
     transport.py   gzip / lzma / zstd / brotli
-tests/             56 unit, fuzz and CLI tests
+tests/             59 unit, fuzz, CLI and offline tests
 ```
 
 Run the tests:

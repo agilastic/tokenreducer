@@ -73,6 +73,29 @@ class EvaluateTests(unittest.TestCase):
             without_system["net_savings_pct"], without_system["savings_pct"]
         )
 
+    def test_chat_client_works_without_api_key(self) -> None:
+        from tokenreducer.llm import ChatCompletionsClient
+
+        client = ChatCompletionsClient(
+            "local-model",
+            base_url="http://localhost:11434/v1",
+            api_key_env="TOKENREDUCER_TEST_MISSING_KEY",
+        )
+        self.assertEqual(client.api_key, "")
+        self.assertEqual(client.base_url, "http://localhost:11434/v1")
+
+    def test_chat_client_requires_an_explicit_endpoint(self) -> None:
+        from unittest import mock
+
+        from tokenreducer.llm import ChatCompletionsClient
+
+        with mock.patch.dict(
+            os.environ,
+            {"TOKENREDUCER_BASE_URL": "", "OPENAI_BASE_URL": ""},
+        ):
+            with self.assertRaises(ValueError):
+                ChatCompletionsClient("local-model")
+
     def test_transport_mode_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             evaluate(

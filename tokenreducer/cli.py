@@ -270,10 +270,10 @@ def _cmd_codecs(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     from .evaluate import evaluate, load_dataset
-    from .llm import OpenAICompatibleClient
+    from .llm import ChatCompletionsClient
 
     documents = load_dataset(args.dataset)
-    client = OpenAICompatibleClient(
+    client = ChatCompletionsClient(
         args.model,
         base_url=args.base_url,
         api_key=args.api_key,
@@ -395,11 +395,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("codecs", help="list codecs and availability")
     p.set_defaults(func=_cmd_codecs)
 
-    p = sub.add_parser("eval", help="measure answer accuracy on compressed input")
+    p = sub.add_parser(
+        "eval",
+        help="measure answer accuracy on compressed input (optional, needs a model)",
+    )
     p.add_argument("--dataset", required=True, help="JSONL dataset")
-    p.add_argument("--model", required=True)
-    p.add_argument("--base-url")
-    p.add_argument("--api-key")
+    p.add_argument("--model", required=True, help="model name understood by the endpoint")
+    p.add_argument(
+        "--base-url",
+        help="chat-completions endpoint (e.g. http://localhost:11434/v1)",
+    )
+    p.add_argument("--api-key", help="optional; local endpoints often need none")
     p.add_argument("--api-key-env", default="OPENAI_API_KEY")
     p.add_argument("--limit", type=int)
     p.add_argument("--json", action="store_true")
