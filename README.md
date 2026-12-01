@@ -115,11 +115,17 @@ tokenreducer bench --tokenizer heuristic
 Pass a path instead of stdin. Keep the manifest as a sidecar:
 
 ```bash
-tokenreducer compress data.jsonl --tokenizer heuristic \
-  --manifest data.manifest.json -o data.min
-tokenreducer decompress data.min \
-  --manifest data.manifest.json -o data.restored.jsonl
+# A complete JSONL file from this repository.
+tokenreducer compress examples/eval.jsonl --tokenizer heuristic \
+  --manifest /tmp/eval.manifest.json -o /tmp/eval.min
+# 345 -> 293 tokens (15.1% payload) | net 316 (8.4% after hint) | 1 block(s): jsonl_typed_table
+
+tokenreducer decompress /tmp/eval.min \
+  --manifest /tmp/eval.manifest.json -o /tmp/eval.restored.jsonl
 ```
+
+The restored JSONL has the same records; only formatting is canonicalised.
+Add `--strict` if you need a byte-identical file.
 
 Or make the payload self-contained with `--embed`:
 
@@ -128,10 +134,11 @@ tokenreducer compress data.jsonl --embed -o data.tr1
 tokenreducer decompress data.tr1 -o data.restored.jsonl
 ```
 
-For a byte-identical round trip, add `--strict`. Without it, JSON/JSONL is
-restored in compact canonical form (same data, different formatting). For
-example, a 40-line repeated-prose file went from 1520 to 87 tokens with
-`log_prefix` (heuristic tokenizer), and `--strict` restored it byte-for-byte.
+Structured and repetitive files compress best. A complete 40-line
+repeated-prose file (1520 heuristic tokens) became **87 tokens** with
+`log_prefix` — 94.3% payload, 93.2% net — and `--strict` restored it
+byte-for-byte. Plain prose such as this README gains much less; the optimizer
+falls back to `identity` where compression would not pay for itself.
 
 ### Python in 30 seconds
 
