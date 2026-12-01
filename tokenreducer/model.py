@@ -54,6 +54,9 @@ class Compressed:
     tokens: int
     original_tokens: int
     blocks: list[BlockResult]
+    hint_tokens: int = 0
+    header_tokens: int = 0
+    embedded_tokens: int = 0
 
     @property
     def saved(self) -> int:
@@ -61,12 +64,60 @@ class Compressed:
 
     @property
     def savings_pct(self) -> float:
+        """Payload-only reduction (no decoder hint, no TR1 header)."""
+
         if self.original_tokens <= 0:
             return 0.0
         return 100.0 * self.saved / self.original_tokens
 
+    @property
+    def total_tokens(self) -> int:
+        """Payload plus the once-per-document decoder hint."""
+
+        return self.tokens + self.hint_tokens
+
+    @property
+    def net_saved(self) -> int:
+        return self.original_tokens - self.total_tokens
+
+    @property
+    def net_savings_pct(self) -> float:
+        """Reduction after paying for the decoder hint."""
+
+        if self.original_tokens <= 0:
+            return 0.0
+        return 100.0 * self.net_saved / self.original_tokens
+
+    @property
+    def embedded_savings_pct(self) -> float:
+        """Reduction when the TR1 header is part of the payload."""
+
+        if self.original_tokens <= 0:
+            return 0.0
+        return (
+            100.0 * (self.original_tokens - self.embedded_tokens) / self.original_tokens
+        )
+
     def formats(self) -> list[str]:
         return [b.encoding.format for b in self.blocks]
+
+    def hints(self) -> list[str]:
+        """Distinct decoder instructions needed to read the payload.
+
+        These are the strings whose token count is reported as
+        ``hint_tokens``. Send them alongside the payload in direct mode (or use
+        a system prompt that says the same thing); they are not embedded in
+        ``text``.
+        """
+
+        from .codecs import get_codec
+
+        hints: list[str] = []
+        for block in self.blocks:
+            hint = getattr(get_codec(block.encoding.format), "hint", "")
+            if hint and hint not in hints:
+                hints.append(hint)
+        return hints
 
     def decode(self) -> str:
         """Rebuild the document from ``text`` + ``manifest``.
@@ -116,6 +167,14 @@ class Compressed:
             "tokens": self.tokens,
             "saved": self.saved,
             "savings_pct": round(self.savings_pct, 2),
+            "hint_tokens": self.hint_tokens,
+            "hints": self.hints(),
+            "total_tokens": self.total_tokens,
+            "net_saved": self.net_saved,
+            "net_savings_pct": round(self.net_savings_pct, 2),
+            "header_tokens": self.header_tokens,
+            "embedded_tokens": self.embedded_tokens,
+            "embedded_savings_pct": round(self.embedded_savings_pct, 2),
             "blocks": len(self.blocks),
             "formats": self.formats(),
             "block_details": [

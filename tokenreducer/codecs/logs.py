@@ -35,6 +35,7 @@ def _lcp(a: str, b: str) -> str:
 class LogPrefixCodec(Codec):
     name = "log_prefix"
     risk = 0.08
+    hint = "@P0=... prefix; @P0. ends it."
 
     def encode(self, raw: str, ctx: Any) -> Encoding | None:
         if "\n" not in raw:

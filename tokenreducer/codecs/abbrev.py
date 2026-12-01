@@ -22,6 +22,7 @@ from .base import Codec
 class AbbreviationCodec(Codec):
     name = "abbrev"
     risk = 0.28
+    hint = "@API=... defines an acronym."
 
     def encode(self, raw: str, ctx: Any) -> Encoding | None:
         prefix = choose_prefix(raw)

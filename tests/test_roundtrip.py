@@ -81,6 +81,77 @@ class RoundTripTests(unittest.TestCase):
             result = compress(text, tokenizer="heuristic")
             self.assertLessEqual(result.tokens, result.original_tokens, name)
 
+    def test_net_tokens_never_expand(self) -> None:
+        # The decoder hint is paid once per document. The document-level
+        # fallback must keep payload + hint <= original.
+        for name, text in SAMPLES.items():
+            result = compress(text, tokenizer="heuristic")
+            self.assertLessEqual(result.total_tokens, result.original_tokens, name)
+
+    def test_non_adaptive_json_uses_json_codec(self) -> None:
+        text = json.dumps({"a": 1, "b": [1, 2, 3], "c": {"d": 4}})
+        result = compress(text, tokenizer="heuristic", adaptive=False)
+        self.assertNotEqual(result.formats(), ["identity"])
+        self.assertTrue(result.matches(text))
+
+    def test_non_adaptive_markdown_table(self) -> None:
+        table = (
+            "| component | p50 | p95 | p99 | errors |\n"
+            "|-----------|-----|-----|-----|--------|\n"
+            "| search    | 120 | 890 | 4200 | 37 |\n"
+            "| indexer   | 80  | 210 | 640  | 0  |\n"
+            "| gateway   | 12  | 40  | 95   | 2  |\n"
+        )
+        result = compress(table, tokenizer="heuristic", adaptive=False)
+        self.assertIn("md_table", result.formats())
+        self.assertTrue(result.matches(table))
+
+    def test_tiny_table_falls_back_to_identity(self) -> None:
+        # Compaction saves 6 tokens but the decoder hint costs 11, so the
+        # document-level fallback must keep the original.
+        table = "| a | b |\n|---|---|\n| 1 | 2 |\n"
+        result = compress(table, tokenizer="heuristic", adaptive=False)
+        self.assertEqual(result.formats(), ["identity"])
+        self.assertEqual(result.hint_tokens, 0)
+        self.assertEqual(result.total_tokens, result.original_tokens)
+
+    def test_crlf_jsonl_roundtrip(self) -> None:
+        text = '{"a":1,"b":2}\r\n{"a":3,"b":4}\r\n'
+        result = compress(text, tokenizer="heuristic")
+        self.assertTrue(result.matches(text))
+
+    def test_pretty_jsonl_is_one_block(self) -> None:
+        rows = [{"id": i, "name": f"user{i}"} for i in range(6)]
+        text = "\n".join(json.dumps(row, indent=2) for row in rows) + "\n"
+        blocks = split_document(text)
+        self.assertEqual([block.kind for block in blocks], ["jsonl"])
+        result = compress(text, tokenizer="heuristic")
+        self.assertTrue(result.matches(text))
+        self.assertLess(result.tokens, result.original_tokens)
+
+    def test_hint_is_counted_once_per_document(self) -> None:
+        result = compress(PEOPLE_JSON, tokenizer="heuristic")
+        self.assertGreater(result.hint_tokens, 0)
+        self.assertEqual(
+            result.total_tokens, result.tokens + result.hint_tokens
+        )
+        self.assertLessEqual(result.total_tokens, result.original_tokens)
+        self.assertTrue(result.hints())
+        self.assertEqual(result.stats()["hints"], result.hints())
+
+    def test_heterogeneous_rows_use_table(self) -> None:
+        rows = [
+            {"id": 1, "name": "Alice", "email": "a@example.com"},
+            {"id": 2, "name": "Bob"},
+            {"id": 3, "email": "c@example.com", "active": True},
+            {"id": 4, "name": "Dan", "active": False},
+        ]
+        text = json.dumps(rows)
+        result = compress(text, tokenizer="heuristic")
+        self.assertIn(result.formats()[0], {"table", "table_typed"})
+        self.assertTrue(result.matches(text))
+        self.assertLess(result.tokens, result.original_tokens)
+
 
 class CodecTests(unittest.TestCase):
     def test_every_accepted_codec_roundtrips(self) -> None:
@@ -197,6 +268,24 @@ class InspectTests(unittest.TestCase):
         toml = next(row for row in rows if row["format"] == "toml")
         self.assertTrue(toml["lossless"])
         self.assertLess(toml["tokens"], identity["tokens"])
+
+    def test_inspect_sorts_by_risk_adjusted_score(self) -> None:
+        rows = inspect_candidates(CONFIG_JSON, tokenizer="heuristic")
+        scores = [row["score"] for row in rows if row["score"] is not None]
+        self.assertEqual(scores, sorted(scores))
+        self.assertIn("hint_tokens", rows[0])
+        self.assertIn("net_score", rows[0])
+
+    def test_inspect_top_matches_non_adaptive_choice(self) -> None:
+        text = json.dumps({"a": 1, "b": [1, 2, 3], "c": {"d": 4}})
+        rows = inspect_candidates(text, tokenizer="heuristic", mode="direct")
+        chosen = compress(text, tokenizer="heuristic", mode="direct", adaptive=False)
+        best = next(row for row in rows if row["score"] is not None)
+        # The document-level hint can make a marginal codec fall back to
+        # identity, but the top row must never be worse than identity.
+        self.assertLessEqual(best["score"], chosen.original_tokens)
+        if chosen.formats() != ["identity"]:
+            self.assertEqual(best["format"], chosen.formats()[0])
 
 
 def _ctx():

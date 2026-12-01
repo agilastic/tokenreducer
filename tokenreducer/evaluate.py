@@ -33,8 +33,10 @@ ANSWER:"""
 
 _SYSTEM = (
     "The document may use a compact representation: a table whose first row "
-    "is the column header, TOML, compact JSON, or a legend where @0=... or "
-    "@API=... defines a reference. Read it as the original data."
+    "is the column header, a typed table (header cells look like name:s; "
+    "s=string, n=number, b=bool, z=null, x=JSON; ~ means the key is absent), "
+    "TOML, compact JSON or JSON Lines, or a legend where @0=... or @API=... "
+    "defines a reference. Read it as the original data."
 )
 
 
@@ -103,9 +105,14 @@ def evaluate(
         )
 
     tok = tokenizer if isinstance(tokenizer, Tokenizer) else get_tokenizer(tokenizer)
+    system_tokens = tok.count(system) if system else 0
     rows: list[dict[str, Any]] = []
     total = {"original": 0, "compressed": 0}
     correct = {"original": 0, "compressed": 0}
+    input_original = 0
+    input_compressed = 0
+    prompt_overhead = 0
+    hint_total = 0
 
     for index, document in enumerate(documents):
         if limit is not None and index >= limit:
@@ -117,6 +124,7 @@ def evaluate(
             "document": index,
             "original_tokens": result.original_tokens,
             "compressed_tokens": result.tokens,
+            "hint_tokens": result.hint_tokens,
             "savings_pct": round(result.savings_pct, 2),
             "formats": result.formats(),
             "questions": [],
@@ -125,6 +133,19 @@ def evaluate(
         total["compressed"] += result.tokens
 
         for question in document.questions:
+            overhead = tok.count(
+                _PROMPT.format(document="", question=question.q)
+            )
+            prompt_overhead += overhead
+            base = system_tokens + overhead
+            input_original += base + result.original_tokens
+            # Without a system prompt the decoder hint is the only instruction
+            # the compressed payload needs; with one, the system prompt is the
+            # instruction and is already counted in ``base``.
+            extra_hint = 0 if system else result.hint_tokens
+            hint_total += extra_hint
+            input_compressed += base + result.tokens + extra_hint
+
             original_answer = _ask(llm, document.text, question.q, system)
             compressed_answer = _ask(llm, result.text, question.q, system)
             original_ok = matches(original_answer, question.answers)
@@ -146,7 +167,9 @@ def evaluate(
     return {
         "mode": mode,
         "tokenizer": tok.name,
-        "system_tokens": tok.count(system) if system else 0,
+        "system_tokens": system_tokens,
+        "prompt_overhead_tokens": prompt_overhead,
+        "hint_tokens": hint_total,
         "documents": len(rows),
         "questions": asked,
         "original_tokens": total["original"],
@@ -154,6 +177,11 @@ def evaluate(
         "savings_pct": (
             round(100 * (total["original"] - total["compressed"]) / total["original"], 2)
             if total["original"]
+            else 0.0
+        ),
+        "net_savings_pct": (
+            round(100 * (input_original - input_compressed) / input_original, 2)
+            if input_original
             else 0.0
         ),
         "accuracy_original": (

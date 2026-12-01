@@ -39,6 +39,39 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(report["accuracy_compressed"], 100.0)
         self.assertGreater(report["savings_pct"], 0)
         self.assertEqual(len(report["rows"]), 1)
+        self.assertIn("net_savings_pct", report)
+        self.assertIn("prompt_overhead_tokens", report)
+        self.assertGreater(report["prompt_overhead_tokens"], 0)
+        # Net savings include the system prompt and per-question boilerplate,
+        # so they can never exceed document-only savings.
+        self.assertLessEqual(report["net_savings_pct"], report["savings_pct"])
+
+    def test_hint_is_charged_when_no_system_prompt(self) -> None:
+        documents = [
+            Document(
+                text=UNIVERSITY_TXT,
+                questions=[Question("Which city?", ["Hannover"])],
+            )
+        ]
+        with_system = evaluate(
+            documents,
+            CallableClient(_mock_llm),
+            tokenizer="heuristic",
+            mode="direct",
+        )
+        without_system = evaluate(
+            documents,
+            CallableClient(_mock_llm),
+            tokenizer="heuristic",
+            mode="direct",
+            system=None,
+        )
+        self.assertEqual(with_system["hint_tokens"], 0)
+        self.assertGreater(without_system["hint_tokens"], 0)
+        self.assertEqual(without_system["system_tokens"], 0)
+        self.assertLessEqual(
+            without_system["net_savings_pct"], without_system["savings_pct"]
+        )
 
     def test_transport_mode_is_rejected(self) -> None:
         with self.assertRaises(ValueError):

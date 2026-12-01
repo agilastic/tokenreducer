@@ -24,6 +24,7 @@ from .base import Codec
 class DictionaryCodec(Codec):
     name = "dict"
     risk = 0.22
+    hint = "@0=... defines a reference."
 
     def encode(self, raw: str, ctx: Any) -> Encoding | None:
         prefix = choose_prefix(raw)

@@ -18,7 +18,7 @@ class Codec:
     name: str = ""
     risk: float = 0.0
     direct: bool = True
-    hint_tokens: int = 0
+    hint: str = ""
 
     def available(self) -> bool:
         return True

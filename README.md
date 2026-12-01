@@ -18,18 +18,22 @@ That matters because the best format depends on the data and the model:
 
 ```
 $ tokenreducer bench
-sample              original  compressed    saved  formats
-------------------------------------------------------------------------------------
-university.txt           137          99    27.7%  log_prefix
-people.json             4800        1931    59.8%  table
-config.json              320         194    39.4%  toml
-events.jsonl            3860        2084    46.0%  jsonl_table
-logs.txt                 585         497    15.0%  log_prefix
-rag.md                   233         233     0.0%  identity, ...
-mixed.md                 292         275     5.8%  identity, ..., toml, ..., fenced_json, ...
-------------------------------------------------------------------------------------
-total                  10227        5313    48.0%
+sample              original   payload  payload%    net%  formats
+--------------------------------------------------------------------------------
+university.txt           137        99     27.7%   16.1%  log_prefix
+people.json             4800      1465     69.5%   69.0%  table_typed
+config.json              320       194     39.4%   39.4%  toml
+events.jsonl            3860      1622     58.0%   57.4%  jsonl_typed_table
+logs.txt                 585       497     15.0%   12.3%  log_prefix
+rag.md                   233       194     16.7%   12.0%  identity, ..., md_table, ...
+mixed.md                 292       275      5.8%    5.8%  identity, ..., toml, ..., fenced_json, ...
+--------------------------------------------------------------------------------
+total                  10227      4346     57.5%   56.6%
 ```
+
+`payload%` ignores the decoder hint; `net%` charges each distinct format's
+hint once per document. With `cl100k_base` the same samples go
+`7222 -> 3889` (46.2% payload, 45.1% net).
 
 (Token counts above use the dependency-free heuristic tokenizer. Install
 `tiktoken` and pass `--tokenizer cl100k_base` for exact OpenAI counts.)
@@ -61,7 +65,7 @@ from tokenreducer import compress
 
 result = compress(document, tokenizer="cl100k_base", mode="direct")
 llm_input = result.text          # send this
-print(result.savings_pct)        # e.g. 46.5
+print(result.net_savings_pct)    # payload saving after the decoder hint
 ```
 
 Formats must remain interpretable: tables, TOML, compact JSON, dictionaries
@@ -108,8 +112,12 @@ setting.
 | `identity` | Leave the block unchanged | yes | yes |
 | `compact_json` | Remove insignificant JSON whitespace | yes (data) | yes |
 | `jsonl` | JSON array → one value per line | yes (data) | yes |
+| `jsonl_compact` | Compact each value in a JSON Lines stream | yes (data) | yes |
 | `table` | Repeated-key elimination: header + rows | yes (data) | yes |
+| `table_typed` | Table with per-column type tags (drops JSON quotes) | yes (data) | yes |
 | `jsonl_table` | JSONL objects → header + rows, back to JSONL | yes | yes |
+| `jsonl_typed_table` | Typed table for JSONL objects | yes | yes |
+| `md_table` | Remove padding from a Markdown table | yes | yes |
 | `fenced_json` | Compact JSON inside a Markdown code fence | yes (data) | yes |
 | `toml` | JSON → TOML when the shape allows it | yes (data) | yes |
 | `yaml` | JSON → YAML (optional PyYAML) | yes (data) | yes |
@@ -136,6 +144,48 @@ id|name|active
 Keys appear once. Cell values are compact JSON, so strings, numbers, booleans,
 nulls, nested objects and arrays round-trip without type tags. Pipes,
 backslashes and newlines inside cells are escaped.
+
+Rows do not need identical keys. The header is the union of all keys, and an
+empty cell means "key absent" — distinct from a present `null`:
+
+```
+id|name|email|active
+1|"Alice"|"a@example.com"|
+2|"Bob"||
+3||"c@example.com"|true
+```
+
+The typed variant writes a type per column and drops JSON quotes for strings:
+
+```
+id:n|name:s|email:s|active:b
+1|Alice|a@example.com|~
+2|Bob|~|~
+3|~|c@example.com|true
+```
+
+`~` means the key is absent, so heterogeneous and optional fields survive.
+When every value in a column has the same type the typed form is usually
+cheaper; otherwise the JSON-cell form wins on verification.
+
+### Markdown tables
+
+Padding and separator width are removed while the header and data cells stay
+byte-identical:
+
+```
+| component | p50 | p95 |
+|-----------|-----|-----|
+| search    | 120 | 890 |
+```
+
+becomes:
+
+```
+component|p50|p95
+---|---|---
+search|120|890
+```
 
 ### Dictionary compression
 
@@ -188,7 +238,7 @@ DOCUMENT
 The splitter recognises:
 
 * whole-document JSON,
-* whole-document JSONL,
+* whole-document JSONL, including pretty-printed and CRLF streams,
 * JSON objects/arrays embedded in prose,
 * fenced code blocks (with JSON compaction inside `json` fences),
 * Markdown tables,
@@ -215,17 +265,26 @@ C = T_payload + T_hint + λ · risk · T_payload
 ```
 
 * `T_payload` — tokens in the compressed block.
-* `T_hint` — optional per-format decoder instruction cost (0 for
-  self-describing formats).
+* `T_hint` — tokens in the decoder instruction for that format. It is paid
+  **once per document**, not once per block: `compress` sums the distinct
+  formats' hints after block selection. Self-describing formats cost 0.
 * `risk` — a per-codec interpretation-risk estimate: `identity` 0,
   `compact_json` 0.02, `jsonl` 0.04, `fenced_json` 0.04, `yaml` 0.05,
-  `toml` 0.06, `log_prefix` 0.08, `table` 0.10, `jsonl_table` 0.12,
+  `toml` 0.06, `log_prefix` 0.08, `table` 0.10, `md_table` 0.10,
+  `jsonl_table` 0.12, `table_typed` 0.16, `jsonl_typed_table` 0.18,
   `dict` 0.22, `abbrev` 0.28, binary transports 1.0.
 * `λ` — risk penalty (`--lambda`, default `0.5`). Set `0` to optimise tokens
   only, or raise it if your model is unreliable with exotic layouts.
 
-Because `identity` is always a candidate, the optimizer never knowingly expands
-the payload in token terms.
+Because `identity` is always a candidate, no block is expanded. After assembly
+there is a second, document-level check: if the concatenated payload plus its
+hints is not smaller than the original document, `compress` returns the whole
+document as identity. Tokenizers merge across block boundaries, so this is the
+only way to guarantee a non-negative net saving.
+
+`Compressed.savings_pct` is payload-only. `net_savings_pct` charges the hints;
+`embedded_savings_pct` charges the `TR1:` header too. Report whichever one you
+actually send.
 
 ---
 
@@ -321,8 +380,13 @@ result.text            # payload to send to the LLM
 result.manifest        # sidecar needed for decoding
 result.tokens          # token count of the payload
 result.original_tokens
-result.savings_pct
-result.formats()       # ['table'] or ['text', 'toml', ...]
+result.savings_pct     # payload-only reduction
+result.hint_tokens     # decoder instruction cost (once per document)
+result.hints()         # the actual distinct instruction strings to send
+result.total_tokens    # tokens + hint_tokens
+result.net_savings_pct # reduction after the hint
+result.embedded_tokens # TR1: header + payload, if you embed
+result.formats()       # ['table_typed'] or ['text', 'toml', ...]
 result.decode()        # reconstruct (JSON formatting normalised)
 result.matches(text)   # lossless check
 result.embedded()      # TR1: header + payload
@@ -336,8 +400,16 @@ Inspect before committing:
 
 ```python
 for row in inspect_candidates(document, tokenizer="cl100k_base"):
-    print(row["format"], row["tokens"], row["lossless"])
+    print(
+        row["format"], row["tokens"], row["hint_tokens"],
+        row["score"], row["net_score"], row["lossless"],
+    )
 ```
+
+Rows are sorted by the same risk-adjusted score the optimizer uses. The first
+lossless row is normally what `compress(adaptive=False)` picks; `net_score`
+adds the hint so you can see whether a format is only winning before it is
+explained.
 
 ---
 
@@ -381,15 +453,16 @@ tokenreducer/
   tokenizers.py    tiktoken / HuggingFace / heuristic counters
   evaluate.py      accuracy harness
   llm.py           OpenAI-compatible client
+  jsonutil.py      shared JSON/JSONL/Markdown parsing and equality
   codecs/
-    json_codec.py  compact JSON, JSONL, table, JSONL table, fenced JSON
+    json_codec.py  compact JSON, JSONL, typed tables, Markdown tables
     toml_codec.py  JSON -> TOML with representability checks
     yaml_codec.py  optional YAML
     dictionary.py  repeated strings -> @0 legend
     abbrev.py      repeated phrases -> acronym legend
     logs.py        shared-prefix extraction
     transport.py   gzip / lzma / zstd / brotli
-tests/             45 unit, fuzz and CLI tests
+tests/             56 unit, fuzz and CLI tests
 ```
 
 Run the tests:
@@ -403,16 +476,17 @@ python -m unittest discover -s tests -v
 ## Known limitations
 
 * JSON is lossless at the data level, not byte level (unless `strict=True`).
-* Dictionary/abbreviation legends have overhead, so small documents often gain
-  nothing; `identity` correctly wins there.
+* Dictionary/abbreviation legends and typed-table headers have overhead, so
+  small documents often gain nothing; `identity` correctly wins there.
 * `risk` values are heuristics. Use the evaluation harness for your model and
   your data instead of trusting them blindly.
+* The hint is a short instruction, not a full decoder. A model still has to
+  follow it; evaluate on your own data before relying on a risky format.
 * Binary transports do not reduce LLM input tokens.
 * No streaming, and no arithmetic/LLMZip-style coding yet.
 
 ## Roadmap
 
-* Markdown table compaction.
 * Optional arithmetic coding for transport.
 * Batch/streaming APIs and a small HTTP service.
 * RAG integration: compress retrieved chunks per source type.

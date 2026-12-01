@@ -13,10 +13,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from .adaptive import split_document
+from .adaptive import detect_kind, split_document
 from .codecs import all_codecs, get_codec
 from .context import Context
-from .envelope import decode_blocks, unwrap
+from .envelope import decode_blocks, unwrap, wrap
 from .model import Block, BlockResult, Compressed
 from .tokenizers import Tokenizer, get_tokenizer
 from .verify import verify
@@ -28,13 +28,22 @@ _KIND_CODECS: dict[str, list[str]] = {
         "compact_json",
         "jsonl",
         "table",
+        "table_typed",
         "toml",
         "yaml",
         "dict",
         "abbrev",
     ],
-    "table": ["identity", "dict", "abbrev"],
-    "jsonl": ["identity", "jsonl_table", "log_prefix", "dict", "abbrev"],
+    "table": ["identity", "md_table", "dict", "abbrev"],
+    "jsonl": [
+        "identity",
+        "jsonl_compact",
+        "jsonl_table",
+        "jsonl_typed_table",
+        "log_prefix",
+        "dict",
+        "abbrev",
+    ],
     "log": ["identity", "log_prefix", "dict", "abbrev"],
     "code": ["identity", "fenced_json", "log_prefix", "dict"],
     "text": ["identity", "log_prefix", "dict", "abbrev"],
@@ -81,9 +90,9 @@ def optimize_block(raw: str, kind: str, ctx: Context) -> BlockResult:
             continue
 
         tokens = ctx.tokens(encoding.text)
-        score = _score(
-            encoding, tokens, ctx.mode, ctx.lambda_, codec.hint_tokens
-        )
+        # Hints are accounted once per document in ``compress``; charging the
+        # same hint to every block would over-penalise multi-block documents.
+        score = _score(encoding, tokens, ctx.mode, ctx.lambda_, 0)
         if best is None or score < best.score:
             best = BlockResult(kind, encoding, tokens, score)
 
@@ -124,11 +133,41 @@ def compress(
     )
 
     original_tokens = ctx.tokens(text)
-    blocks = split_document(text) if adaptive else ([Block("text", text)] if text else [])
-    results = [optimize_block(block.raw, block.kind, ctx) for block in blocks]
+    if adaptive:
+        blocks = split_document(text)
+    else:
+        blocks = [Block(detect_kind(text), text)] if text else []
 
+    results = [optimize_block(block.raw, block.kind, ctx) for block in blocks]
     body = "".join(result.encoding.text for result in results)
     tokens = ctx.tokens(body)
+
+    # Transport payloads are decoded before the model sees them, so no decoder
+    # hint is sent to the model and none should be charged to token savings.
+    formats = {result.encoding.format for result in results}
+    hint_tokens = (
+        0
+        if mode == "transport"
+        else sum(ctx.hint_tokens(get_codec(name)) for name in formats)
+    )
+
+    # Enforce the document-level guarantee. Per-block identity comparisons are
+    # not enough because tokenizers merge across block boundaries and because
+    # a decoder hint is paid once per document. If the assembled payload plus
+    # its hints is not smaller than the original, send the original instead.
+    if mode != "transport" and text and tokens + hint_tokens >= original_tokens:
+        identity = get_codec("identity")
+        encoding = identity.encode(text, ctx)
+        assert encoding is not None
+        kind = detect_kind(text)
+        blocks = [Block(kind, text)]
+        results = [
+            BlockResult(kind, encoding, original_tokens, float(original_tokens))
+        ]
+        body = text
+        tokens = original_tokens
+        hint_tokens = 0
+
     manifest = {
         "v": 1,
         "m": mode,
@@ -141,6 +180,8 @@ def compress(
         "ot": original_tokens,
         "ct": tokens,
     }
+    embedded = wrap(body, manifest)
+    embedded_tokens = ctx.tokens(embedded)
     return Compressed(
         text=body,
         manifest=manifest,
@@ -149,6 +190,9 @@ def compress(
         tokens=tokens,
         original_tokens=original_tokens,
         blocks=results,
+        hint_tokens=hint_tokens,
+        header_tokens=max(0, embedded_tokens - tokens),
+        embedded_tokens=embedded_tokens,
     )
 
 
@@ -168,13 +212,28 @@ def inspect_candidates(
     tokenizer: str | Tokenizer = "auto",
     mode: str = "hybrid",
     strict: bool = False,
+    lambda_: float = 0.5,
+    min_savings: int = 8,
+    max_terms: int = 64,
     exclude: set[str] | frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Score every applicable codec on the whole document (no adaptivity)."""
+    """Score every applicable codec on the whole document (no adaptivity).
+
+    Rows are sorted by the same risk-adjusted score the optimizer uses, so the
+    first applicable row is normally the format ``compress(adaptive=False)``
+    selects. ``hint_tokens`` and ``net_score`` show the document-level cost of
+    the decoder hint.
+    """
 
     tok = tokenizer if isinstance(tokenizer, Tokenizer) else get_tokenizer(tokenizer)
     ctx = Context(
-        tokenizer=tok, mode=mode, strict=strict, exclude=frozenset(exclude or ())
+        tokenizer=tok,
+        mode=mode,
+        strict=strict,
+        lambda_=lambda_,
+        min_savings=min_savings,
+        max_terms=max_terms,
+        exclude=frozenset(exclude or ()),
     )
     rows: list[dict[str, Any]] = []
     for codec in all_codecs():
@@ -195,6 +254,9 @@ def inspect_candidates(
                     "tokens": None,
                     "bytes": None,
                     "risk": codec.risk,
+                    "hint_tokens": 0,
+                    "score": None,
+                    "net_score": None,
                     "lossless": False,
                     "reason": "not applicable",
                 }
@@ -202,12 +264,25 @@ def inspect_candidates(
             continue
         lossless = verify(text, encoding, codec, strict)
         tokens = ctx.tokens(encoding.text) if lossless else None
+        hint = (
+            ctx.hint_tokens(codec)
+            if lossless and mode != "transport"
+            else 0
+        )
+        score = (
+            _score(encoding, tokens, mode, lambda_, 0)
+            if tokens is not None
+            else None
+        )
         rows.append(
             {
                 "format": codec.name,
                 "tokens": tokens,
                 "bytes": len(encoding.text.encode("utf-8")) if lossless else None,
                 "risk": codec.risk,
+                "hint_tokens": hint,
+                "score": score,
+                "net_score": (score + hint) if score is not None else None,
                 "lossless": lossless,
                 "reason": "" if lossless else "round-trip mismatch",
                 "preview": encoding.text[:160],
@@ -216,5 +291,10 @@ def inspect_candidates(
     if mode == "transport":
         rows.sort(key=lambda row: (row["bytes"] is None, row["bytes"] or 0))
     else:
-        rows.sort(key=lambda row: (row["tokens"] is None, row["tokens"] or 0))
+        rows.sort(
+            key=lambda row: (
+                row["score"] is None,
+                row["score"] if row["score"] is not None else 0,
+            )
+        )
     return rows

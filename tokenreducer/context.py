@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from .tokenizers import Tokenizer, get_tokenizer
 
@@ -19,3 +20,9 @@ class Context:
 
     def tokens(self, text: str) -> int:
         return self.tokenizer.count(text)
+
+    def hint_tokens(self, codec: Any) -> int:
+        """Cost of the instruction needed to interpret ``codec``'s payload."""
+
+        hint = getattr(codec, "hint", "")
+        return self.tokens(hint) if hint else 0

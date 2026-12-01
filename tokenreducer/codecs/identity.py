@@ -12,7 +12,6 @@ class IdentityCodec(Codec):
     name = "identity"
     risk = 0.0
     direct = True
-    hint_tokens = 0
 
     def encode(self, raw: str, ctx: Any) -> Encoding | None:
         return Encoding(self.name, raw, {}, self.risk, True)

@@ -20,10 +20,11 @@ from __future__ import annotations
 import json
 import re
 
-from .fenced import is_fence
+from .fenced import is_fence, parse_fence
+from .jsonutil import parse_json_stream
 from .model import Block
 
-_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_ROW = re.compile(r"^\s*\|?.*\|.*\|?\s*$")
 _TABLE_SEP = re.compile(r"^\s*\|?[\s:|-]+\|?\s*$")
 _LOG_LINE = re.compile(
     r"^\s*(?:"
@@ -59,16 +60,41 @@ def _is_json(text: str) -> bool:
 
 
 def _is_jsonl(text: str) -> bool:
+    # Two or more whitespace-separated JSON values. This also covers
+    # pretty-printed streams and CRLF line endings, where splitting on lines
+    # would fail.
+    values = parse_json_stream(text)
+    return values is not None and len(values) >= 2
+
+
+def detect_kind(text: str) -> str:
+    """Classify a whole document as one block kind.
+
+    Used by ``compress(adaptive=False)`` so that disabling adaptive splitting
+    does not also disable the JSON/TOML/table codecs.
+    """
+
+    if _is_json(text):
+        return "json"
+    if _is_jsonl(text):
+        return "jsonl"
+
+    stripped = text.strip()
+    if stripped and (
+        stripped.startswith("```") or stripped.startswith("~~~")
+    ) and parse_fence(stripped) is not None:
+        return "code"
+
     lines = [line for line in text.splitlines() if line.strip()]
-    if len(lines) < 2:
-        return False
-    parsed = []
-    for line in lines:
-        try:
-            parsed.append(json.loads(line))
-        except Exception:
-            return False
-    return any(isinstance(item, dict) for item in parsed)
+    if (
+        len(lines) >= 2
+        and _is_table_row(lines[0])
+        and _is_table_sep(lines[1])
+    ):
+        return "table"
+    if len(lines) >= 3 and all(_is_log_line(line) for line in lines):
+        return "log"
+    return "text"
 
 
 def _json_span(lines: list[str], start: int) -> int | None:
@@ -134,7 +160,11 @@ def split_document(text: str) -> list[Block]:
             continue
 
         span = _json_span(lines, i)
-        if span is not None and len("".join(lines[i:span]).strip()) >= 24:
+        if span is not None:
+            # No minimum length: ``_json_span`` already proves the span parses
+            # as JSON, and the optimizer can still choose identity. A size
+            # threshold only hid small pretty-printed objects from the JSON
+            # codecs.
             blocks.append(Block("json", "".join(lines[i:span])))
             i = span
             continue
@@ -178,6 +208,7 @@ def split_document(text: str) -> list[Block]:
                 or is_fence(nxt)
                 or _is_table_row(nxt)
                 or _is_log_line(nxt)
+                or _json_span(lines, j) is not None
             ):
                 break
             j += 1

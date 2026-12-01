@@ -50,13 +50,40 @@ def _exclude(args: argparse.Namespace) -> set[str]:
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
-def _print_stats(result) -> None:
-    print(
+def _print_stats(
+    result,
+    *,
+    packed_bytes: int | None = None,
+    original_bytes: int | None = None,
+    embedded: bool = False,
+) -> None:
+    if packed_bytes is not None:
+        print(
+            f"{original_bytes} -> {packed_bytes} bytes packed "
+            f"({100 * (original_bytes - packed_bytes) / original_bytes:.1f}% saved)"
+            if original_bytes
+            else f"{packed_bytes} bytes packed",
+            file=sys.stderr,
+        )
+        return
+
+    parts = [
         f"{result.original_tokens} -> {result.tokens} tokens "
-        f"({result.savings_pct:.1f}% saved) | {len(result.blocks)} block(s): "
-        f"{', '.join(result.formats()) or 'none'}",
-        file=sys.stderr,
+        f"({result.savings_pct:.1f}% payload)"
+    ]
+    if result.hint_tokens:
+        parts.append(
+            f"net {result.total_tokens} ({result.net_savings_pct:.1f}% after hint)"
+        )
+    if embedded:
+        parts.append(
+            f"embedded {result.embedded_tokens} "
+            f"({result.embedded_savings_pct:.1f}% with header)"
+        )
+    parts.append(
+        f"{len(result.blocks)} block(s): {', '.join(result.formats()) or 'none'}"
     )
+    print(" | ".join(parts), file=sys.stderr)
 
 
 def _cmd_compress(args: argparse.Namespace) -> int:
@@ -73,9 +100,10 @@ def _cmd_compress(args: argparse.Namespace) -> int:
         exclude=_exclude(args),
     )
 
+    packed = None
     if args.pack:
-        data = pack(result.text, result.manifest, args.pack)
-        _write_bytes(args.out, data)
+        packed = pack(result.text, result.manifest, args.pack)
+        _write_bytes(args.out, packed)
     elif args.json:
         payload = {
             "text": result.text,
@@ -107,7 +135,18 @@ def _cmd_compress(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
     if not args.quiet:
-        _print_stats(result)
+        _print_stats(
+            result,
+            packed_bytes=len(packed) if packed is not None else None,
+            original_bytes=len(text.encode("utf-8")),
+            embedded=args.embed,
+        )
+        if args.embed and result.embedded_tokens >= result.original_tokens:
+            print(
+                "warning: the embedded header costs more than the payload "
+                "saves; use --manifest for a sidecar",
+                file=sys.stderr,
+            )
     return 0
 
 
@@ -132,22 +171,34 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         tokenizer=args.tokenizer,
         mode=args.mode,
         strict=args.strict,
+        lambda_=args.lambda_,
+        min_savings=args.min_savings,
+        max_terms=args.max_terms,
         exclude=_exclude(args),
     )
     if args.json:
         sys.stdout.write(json.dumps(rows, ensure_ascii=False, indent=2) + "\n")
         return 0
 
-    print(f"{'format':<14}{'tokens':>8}{'bytes':>9}{'risk':>7}  {'lossless':<9}preview")
-    print("-" * 88)
+    print(
+        f"{'format':<20}{'tokens':>8}{'hint':>6}{'score':>9}{'bytes':>9}"
+        f"{'risk':>7}  {'lossless':<9}preview"
+    )
+    print("-" * 100)
     for row in rows:
         tokens = "-" if row["tokens"] is None else str(row["tokens"])
+        hint = "-" if not row["lossless"] else str(row.get("hint_tokens", 0))
+        score = (
+            "-"
+            if row.get("score") is None
+            else f"{row['score']:.1f}"
+        )
         size = "-" if row.get("bytes") is None else str(row["bytes"])
         lossless = "yes" if row["lossless"] else "no"
         preview = (row.get("preview") or row.get("reason") or "").replace("\n", "\\n")
         print(
-            f"{row['format']:<14}{tokens:>8}{size:>9}{row['risk']:>7.2f}  "
-            f"{lossless:<9}{preview[:36]}"
+            f"{row['format']:<20}{tokens:>8}{hint:>6}{score:>9}{size:>9}"
+            f"{row['risk']:>7.2f}  {lossless:<9}{preview[:32]}"
         )
     return 0
 
@@ -175,24 +226,35 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         )
         return 0
 
-    print(f"{'sample':<18}{'original':>10}{'compressed':>12}{'saved':>9}  formats")
-    print("-" * 84)
-    total_original = total_compressed = 0
+    print(
+        f"{'sample':<18}{'original':>10}{'payload':>10}{'payload%':>10}"
+        f"{'net%':>8}  formats"
+    )
+    print("-" * 96)
+    total_original = total_payload = total_net = 0
     for name, result in rows:
         total_original += result.original_tokens
-        total_compressed += result.tokens
+        total_payload += result.tokens
+        total_net += result.total_tokens
         print(
-            f"{name:<18}{result.original_tokens:>10}{result.tokens:>12}"
-            f"{result.savings_pct:>8.1f}%  {', '.join(result.formats())}"
+            f"{name:<18}{result.original_tokens:>10}{result.tokens:>10}"
+            f"{result.savings_pct:>9.1f}%{result.net_savings_pct:>7.1f}%  "
+            f"{', '.join(result.formats())}"
         )
-    pct = (
-        100 * (total_original - total_compressed) / total_original
+    payload_pct = (
+        100 * (total_original - total_payload) / total_original
         if total_original
         else 0.0
     )
-    print("-" * 84)
+    net_pct = (
+        100 * (total_original - total_net) / total_original
+        if total_original
+        else 0.0
+    )
+    print("-" * 96)
     print(
-        f"{'total':<18}{total_original:>10}{total_compressed:>12}{pct:>8.1f}%"
+        f"{'total':<18}{total_original:>10}{total_payload:>10}"
+        f"{payload_pct:>9.1f}%{net_pct:>7.1f}%"
     )
     return 0
 
@@ -231,7 +293,11 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     print(
         f"documents={report['documents']} questions={report['questions']} "
         f"tokens={report['original_tokens']}->{report['compressed_tokens']} "
-        f"({report['savings_pct']}% saved)"
+        f"({report['savings_pct']}% payload, {report['net_savings_pct']}% net)"
+    )
+    print(
+        f"instructions: system={report['system_tokens']} tokens, "
+        f"prompt={report['prompt_overhead_tokens']} tokens"
     )
     print(
         f"accuracy: original={report['accuracy_original']}% "
@@ -240,7 +306,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     for row in report["rows"]:
         print(
             f"  doc {row['document']}: {row['original_tokens']}->"
-            f"{row['compressed_tokens']} tokens, {row['savings_pct']}% saved, "
+            f"{row['compressed_tokens']} tokens, {row['savings_pct']}% payload, "
+            f"{row['hint_tokens']} hint tokens, "
             f"{', '.join(row['formats'])}"
         )
         for item in row["questions"]:
@@ -307,6 +374,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("inspect", help="score every codec on the whole document")
     p.add_argument("file", nargs="?", default="-")
     p.add_argument("--strict", action="store_true")
+    p.add_argument("--min-savings", type=int, default=8)
+    p.add_argument("--max-terms", type=int, default=64)
     p.add_argument("--json", action="store_true")
     p.add_argument(
         "--exclude", default="", help="comma-separated codecs to disable"

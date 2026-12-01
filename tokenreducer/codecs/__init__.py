@@ -10,8 +10,12 @@ from .json_codec import (
     CompactJsonCodec,
     FencedJsonCodec,
     JsonLinesCodec,
+    JsonlCompactCodec,
     JsonlTableCodec,
+    JsonlTypedTableCodec,
+    MarkdownTableCodec,
     TableCodec,
+    TableTypedCodec,
 )
 from .logs import LogPrefixCodec
 from .toml_codec import TomlCodec
@@ -30,8 +34,12 @@ for _codec in (
     CompactJsonCodec(),
     FencedJsonCodec(),
     JsonLinesCodec(),
+    JsonlCompactCodec(),
     JsonlTableCodec(),
+    JsonlTypedTableCodec(),
     TableCodec(),
+    TableTypedCodec(),
+    MarkdownTableCodec(),
     TomlCodec(),
     YamlCodec(),
     DictionaryCodec(),
