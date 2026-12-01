@@ -110,6 +110,29 @@ tokenreducer inspect data.json --tokenizer cl100k_base
 tokenreducer bench --tokenizer heuristic
 ```
 
+### Whole files
+
+Pass a path instead of stdin. Keep the manifest as a sidecar:
+
+```bash
+tokenreducer compress data.jsonl --tokenizer heuristic \
+  --manifest data.manifest.json -o data.min
+tokenreducer decompress data.min \
+  --manifest data.manifest.json -o data.restored.jsonl
+```
+
+Or make the payload self-contained with `--embed`:
+
+```bash
+tokenreducer compress data.jsonl --embed -o data.tr1
+tokenreducer decompress data.tr1 -o data.restored.jsonl
+```
+
+For a byte-identical round trip, add `--strict`. Without it, JSON/JSONL is
+restored in compact canonical form (same data, different formatting). For
+example, a 40-line repeated-prose file went from 1520 to 87 tokens with
+`log_prefix` (heuristic tokenizer), and `--strict` restored it byte-for-byte.
+
 ### Python in 30 seconds
 
 ```python
@@ -129,6 +152,26 @@ To decode later, keep `result.manifest` as a sidecar:
 from tokenreducer import decompress
 
 original = decompress(result.text, result.manifest)
+```
+
+A complete file works the same way:
+
+```python
+import json
+from pathlib import Path
+
+from tokenreducer import compress, decompress
+
+source = Path("data.jsonl").read_text(encoding="utf-8")
+result = compress(source, tokenizer="heuristic", strict=False)
+assert result.matches(source)
+
+Path("data.min").write_text(result.text, encoding="utf-8")
+Path("data.manifest.json").write_text(
+    json.dumps(result.manifest), encoding="utf-8"
+)
+restored = decompress(result.text, result.manifest)
+assert restored == result.decode()
 ```
 
 ---
